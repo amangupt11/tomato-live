@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { createApp } from "../src/app.js";
 import { pool } from "../src/db/pool.js";
+import { sign } from "../src/modules/payments/signature.js";
 
 export const app = createApp();
 export const api = () => request(app);
@@ -79,3 +80,25 @@ export async function offersOf(rider: { id: string; token: string }) {
   const r = await api().get(`/api/riders/${rider.id}/offers`).set(auth(rider.token));
   return r.body.offers as { offer_id: string; order_id: string }[];
 }
+
+export const WEBHOOK_SECRET = "whsec_aiopen_r2_test";
+
+/** Send a payment webhook signed exactly like the judges' tests do. */
+export function sendWebhook(
+  body: unknown,
+  opts: { secret?: string; t?: number; raw?: string; header?: string | null; contentType?: string | null } = {},
+) {
+  const raw = opts.raw ?? JSON.stringify(body);
+  const t = opts.t ?? Math.floor(Date.now() / 1000);
+  const header = opts.header !== undefined ? opts.header : `t=${t},v1=${sign(opts.secret ?? WEBHOOK_SECRET, t, raw)}`;
+  let r = api().post("/api/payments/webhook");
+  if (header !== null) r = r.set("X-Signature", header);
+  if (opts.contentType !== null) r = r.set("Content-Type", opts.contentType ?? "application/json");
+  return r.send(raw);
+}
+
+export const paymentEvent = (orderId: string, amount: number, id = `evt_${randomUUID()}`) => ({
+  id,
+  type: "payment.succeeded",
+  data: { order_id: orderId, amount },
+});

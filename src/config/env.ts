@@ -51,6 +51,21 @@ const schema = z.object({
     .optional()
     .transform((v) => v !== "false"),
 
+  // Payment webhook (set WEBHOOK_SECRET=whsec_aiopen_r2_test on the deployment for the judges' tests)
+  WEBHOOK_SECRET: z.string().min(8).optional(),
+  WEBHOOK_TOLERANCE_S: z.coerce.number().int().positive().default(300),
+
+  // ETA / promised time
+  ETA_DEFAULT_SPEED_KMH: z.coerce.number().positive().default(20),
+  ETA_ROAD_FACTOR: z.coerce.number().min(1).default(1.3),
+  PREP_MINUTES: z.coerce.number().nonnegative().default(15),
+  PROMISE_BUFFER_MINUTES: z.coerce.number().nonnegative().default(5),
+
+  // AI support (Gemini). Without a key, answers come from the rule-based engine using the same real data.
+  GEMINI_API_KEY: z.string().min(10).optional(),
+  GEMINI_MODEL: z.string().default("gemini-flash-latest"),
+  GEMINI_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 

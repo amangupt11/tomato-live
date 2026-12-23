@@ -25,6 +25,7 @@ export interface OrderRow {
   picked_up_at: Date | null;
   delivered_at: Date | null;
   cancelled_at: Date | null;
+  promised_at: Date | null;
 }
 
 export interface OrderEventRow {
@@ -49,12 +50,13 @@ export const ordersRepo = {
       total: number;
       pickup: { lat: number; lng: number };
       delivery: { lat: number; lng: number };
+      promisedMinutes: number;
     },
   ): Promise<OrderRow> {
     const { rows } = await db.query<OrderRow>(
-      `INSERT INTO orders (customer_id, restaurant_id, items, total, pickup_lat, pickup_lng, delivery_lat, delivery_lng)
-       VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8) RETURNING *`,
-      [o.customerId, o.restaurantId, JSON.stringify(o.items), o.total, o.pickup.lat, o.pickup.lng, o.delivery.lat, o.delivery.lng],
+      `INSERT INTO orders (customer_id, restaurant_id, items, total, pickup_lat, pickup_lng, delivery_lat, delivery_lng, promised_at)
+       VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, now() + ($9::float8 * interval '1 minute')) RETURNING *`,
+      [o.customerId, o.restaurantId, JSON.stringify(o.items), o.total, o.pickup.lat, o.pickup.lng, o.delivery.lat, o.delivery.lng, o.promisedMinutes],
     );
     return rows[0]!;
   },

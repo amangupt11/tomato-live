@@ -3,6 +3,7 @@ import { domainEvents } from "../../lib/domainEvents.js";
 import { redis } from "../../lib/redis.js";
 import { logger } from "../../utils/logger.js";
 import { sweepOffline } from "../riders/locationStore.js";
+import { rebuildTracking } from "../tracking/tracking.service.js";
 import { expireOffer } from "./dispatch.service.js";
 import { closeQueue, enqueueDispatch, scheduleOfferTimeout } from "./queue.js";
 
@@ -38,8 +39,9 @@ export async function reconcile(trigger: string): Promise<{ orders: number; offe
     else await scheduleOfferTimeout(o.id);
   }
   for (const o of orders) await enqueueDispatch(o.id, `reconcile:${trigger}`);
+  const tracked = await rebuildTracking();
   await redis.set(MARKER_KEY, new Date().toISOString());
-  if (orders.length || offers.length) logger.info({ trigger, orders: orders.length, offers: offers.length }, "reconciled dispatch state");
+  if (orders.length || offers.length || tracked) logger.info({ trigger, orders: orders.length, offers: offers.length, tracked }, "reconciled dispatch state");
   return { orders: orders.length, offers: offers.length };
 }
 

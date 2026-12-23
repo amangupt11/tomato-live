@@ -13,6 +13,7 @@ export interface DomainEvents {
   "order.status_changed": { order: OrderRow; from: string | null; to: string; actorRole: string | null };
   "offer.created": { offerId: string; orderId: string; riderId: string; expiresAt: Date; distanceKm: number };
   "order.assigned": { order: OrderRow; riderId: string; offerId: string };
+  "order.payment_succeeded": { order: OrderRow };
 }
 
 class TypedBus {

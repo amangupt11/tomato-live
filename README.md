@@ -16,11 +16,11 @@ live tracking over SSE, and an AI support endpoint grounded in real order data.
 | M2 | Order state machine + idempotent order creation | ✅ Done |
 | M3 | Rider locations in Redis GEO, offline after 60 s | ✅ Done |
 | M4 | Queue-driven dispatch, 30 s offers, no double assignment | ✅ Done |
-| M5 | Live tracking (SSE) with ETA | ⏳ Day 3 |
-| M6 | Signed payment webhook | ⏳ Day 3 (tests mark orders paid directly for now) |
-| M7 | AI support with tool calls | ⏳ Day 3 |
+| M5 | Live tracking (SSE) with ETA | ✅ Done |
+| M6 | Signed payment webhook | ✅ Done |
+| M7 | AI support with tool calls + delay classification | ✅ Done |
 | G1 | Integration tests for dispatch races | ✅ Done (incl. 100 riders × 300 orders run) |
-| G2 | Simulator: 200 orders, 100 moving riders | ⏳ Day 3 |
+| G2 | Simulator: 200 orders, 100 moving riders | ✅ Done (`npm run simulate`) |
 | Bonus | Rate limiting | ✅ Done |
 | Bonus | Batching 2 orders per rider, surge-aware assignment | ⏳ Day 4 |
 
@@ -82,6 +82,10 @@ For load tests, `POST /api/eval/actors` creates many actors with tokens (enabled
 | GET | `/api/riders/:id/offers` | that rider, admin | `{"offers":[{"offer_id","order_id",...}]}` |
 | POST | `/api/riders/:id/offers/:offerId/accept` | that rider | atomic; late accept → `409 OFFER_EXPIRED` |
 | POST | `/api/riders/:id/offers/:offerId/reject` | that rider | order moves to the next rider at once |
+| GET | `/api/orders/:id/track` | participants, admin | **SSE** live tracking; token via header or `?token=` |
+| POST | `/api/payments/webhook` | payment provider | HMAC-signed (`X-Signature`) |
+| POST | `/api/support/ask` | customer, admin | `{"order_id"?, "question"}` — AI answer grounded in real data |
+| GET | `/api/support/delays` | admin | late orders with classified reason |
 | POST | `/api/eval/actors` | test hook | only when `EVAL_ENABLED=true` |
 | GET | `/health` | anyone | liveness, no DB access (safe for uptime pings) |
 | GET | `/health/ready` | anyone | checks Postgres and Redis |
@@ -137,6 +141,82 @@ The database time (`expires_at > now()`) decides, not the timer, so a slow timer
 **If Redis loses its data** (free plan has no persistence) → a marker key disappears, and the reconciler rebuilds
 the queue from Postgres (READY orders without a rider, open offers). Postgres is the source of truth.
 
+## Live tracking (SSE)
+
+`GET /api/orders/:id/track` streams `text/event-stream`. Events:
+
+| Event | When | Data |
+|---|---|---|
+| `snapshot` | on connect | status, rider_id, rider_location, eta, promised_at, is_late |
+| `payment` | payment confirmed | same as snapshot |
+| `status` | every status change | same as snapshot |
+| `rider_assigned` | a rider accepted | same as snapshot |
+| `location` | every rider ping (~5 s) | lat, lng, speed, heading, **eta** |
+| `end` | DELIVERED or CANCELLED | then the stream closes |
+
+```bash
+curl -N "$BASE/api/orders/<order_id>/track?token=<customer_jwt>"
+```
+```js
+const es = new EventSource(`/api/orders/${id}/track?token=${jwt}`); // browsers cannot send headers, hence ?token=
+es.addEventListener("location", (e) => console.log(JSON.parse(e.data).eta));
+```
+
+**ETA** = straight-line distance × 1.3 (road factor) at the rider's speed (clamped 10–40 km/h, 20 km/h if unknown).
+Before pickup it is rider → restaurant → customer; after pickup rider → customer; before READY it adds the
+remaining cooking time. No external map API, so it never hits a quota.
+
+**How it scales:** a rider ping is written to Redis and published to `track:<orderId>` (Redis pub/sub) for each
+order that rider carries — no Postgres. Each server keeps one Redis subscriber and fans events out to its SSE clients.
+
+## Payments
+
+`POST /api/payments/webhook`, header `X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`.
+
+- Signature checked over the **raw bytes**, constant-time compare → forged: `401 INVALID_SIGNATURE`.
+- Timestamp older than 5 min → `400 SIGNATURE_EXPIRED` (stops replay of a captured request).
+- Same event id again → `200 {"duplicate": true}`, processed **once** (event id is a primary key).
+- `amount` must equal the order `total` → else `422 AMOUNT_MISMATCH`, nothing stored.
+- Success → `payment_status: PAID`; only then can the restaurant accept. Paid after cancel → `REFUND_PENDING`.
+
+```bash
+BODY='{"id":"evt_1","type":"payment.succeeded","data":{"order_id":"<id>","amount":240}}'
+T=$(date +%s); SIG=$(printf '%s' "$T.$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" -hex | sed 's/^.* //')
+curl -X POST $BASE/api/payments/webhook -H "X-Signature: t=$T,v1=$SIG" -H 'Content-Type: application/json' -d "$BODY"
+```
+
+## AI support
+
+`POST /api/support/ask` with `{"order_id": "...", "question": "where is my order?"}` (order_id optional for customers).
+
+- Gemini (`gemini-flash-latest`, free tier) gets **four tools with no arguments**, pre-bound to the one order the
+  caller may see: `get_order_status`, `get_order_timeline`, `get_live_location_and_eta`, `get_delay_analysis`.
+  The model cannot read other orders, even if the question asks it to.
+- **Guardrails:** an answer is rejected if the model used no tool, or if it claims a status the order does not have
+  (e.g. "has been delivered" while READY). Then a rule-based answer from the same data is returned (`source: "rules"`).
+- The response always includes `facts` straight from the database (status, ETA, lateness, delay reason).
+- No key, quota exhausted or timeout → rule-based answer, never an error.
+
+**Delay classification for ops** (`GET /api/support/delays`, admin): each order is split into phases (payment,
+restaurant accept, kitchen, rider assignment, rider to restaurant, transit) with expected durations; the phase that
+overran most gives the reason: `PAYMENT_PENDING`, `RESTAURANT_NOT_RESPONDING`, `KITCHEN_DELAY`, `NO_RIDER_AVAILABLE`,
+`RIDERS_DECLINING`, `RIDER_ASSIGNMENT_SLOW`, `RIDER_OFFLINE`, `RIDER_DELAYED_TO_RESTAURANT`, `DELIVERY_IN_TRANSIT_SLOW`.
+An order is **late** after its `promised_at` (set at order time: 15 min cooking + travel + 5 min buffer).
+
+## Simulator
+
+```bash
+npm run simulate                                         # against http://localhost:3000
+BASE_URL=https://<your-app>.onrender.com npm run simulate # against the deployment
+```
+
+Creates 100 riders and 200 orders through the real API (eval hook → place order → signed payment webhook →
+restaurant accepts → READY), moves riders every 5 s, accepts offers (ignores 10% to exercise timeouts), picks up and
+delivers, watches 5 orders over SSE, and prints a report. Settings via env vars (see the top of `scripts/simulate.ts`).
+
+Local run (fast-forward: `PING_MS=1000 SPEED_KMH=200`): **200/200 delivered, 0 double assignments, 0 capacity
+breaches, 0 server errors**.
+
 ## Decisions taken where the brief is open
 
 1. A payment webhook marks the order **PAID**; the restaurant still accepts it (it cannot accept before payment).
@@ -146,6 +226,9 @@ the queue from Postgres (READY orders without a rider, open offers). Postgres is
 4. Dispatch radius 5 km, widened to 10 km; retry every 10 s when nobody is free (all configurable).
 5. Extra endpoints beyond the contract: offer **reject** and **rider status**.
 6. After assignment the order stays `READY` (with `rider_id` set) until the rider picks it up.
+7. Webhook `amount` must equal the order total.
+8. "Late" = past `promised_at` (15 min cooking + travel at 20 km/h + 5 min buffer, fixed when the order is placed).
+9. Support body `{"order_id"?, "question"}`; without order_id the customer's latest active order is used.
 
 ## AI usage log
 
@@ -154,3 +237,4 @@ the queue from Postgres (READY orders without a rider, open offers). Postgres is
 | 23 Dec | Claude | Requirement breakdown, free-tier research (Render, Neon, Upstash), stack choice | Read official pricing/limits pages |
 | 23 Dec | Claude | Day 1 code: config, schema, auth, state machine, idempotency, eval hook, rate limit, tests | Ran all tests locally; broke idempotency and the row lock on purpose to confirm tests catch it |
 | 23 Dec | Claude | Day 2 code: location store, BullMQ dispatch, offers, timeouts, reconciler, race tests | 44 tests incl. 100 riders × 300 orders; removed each safety check on purpose to confirm a test fails; ran the real server with 30 s timers and wiped Redis to verify recovery |
+| 24 Dec | Claude | Day 3 code: payment webhook, SSE tracking + ETA, AI support (Gemini tools + guardrails), delay classifier, simulator | 70 tests (webhook forgery/replay/races, real SSE stream, fake-model guardrail tests); simulator 200/200 delivered locally; broke the replay window and de-duplication on purpose to confirm tests fail. Gemini itself could not be called from the build sandbox: verified on the live deployment |

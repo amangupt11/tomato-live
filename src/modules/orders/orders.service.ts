@@ -7,6 +7,8 @@ import { usersRepo } from "../auth/auth.repository.js";
 import { offersRepo } from "../dispatch/offers.repository.js";
 import type { CreateOrderInput } from "./orders.schemas.js";
 import { idempotencyRepo, ordersRepo, restaurantsRepo, type OrderEventRow, type OrderRow } from "./orders.repository.js";
+import { promisedMinutes } from "../tracking/eta.js";
+import { liveView } from "../tracking/tracking.service.js";
 import { assertTransition, isParticipant, STATUS_TIMESTAMP, type OrderStatus } from "./stateMachine.js";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -35,6 +37,7 @@ export function toOrderJson(o: OrderRow, events?: OrderEventRow[]) {
     picked_up_at: o.picked_up_at?.toISOString() ?? null,
     delivered_at: o.delivered_at?.toISOString() ?? null,
     cancelled_at: o.cancelled_at?.toISOString() ?? null,
+    promised_at: o.promised_at?.toISOString() ?? null,
     ...(events
       ? {
           timeline: events.map((e) => ({
@@ -97,6 +100,7 @@ export const ordersService = {
         total,
         pickup: { lat: restaurant.lat, lng: restaurant.lng },
         delivery,
+        promisedMinutes: promisedMinutes({ lat: restaurant.lat, lng: restaurant.lng }, delivery),
       });
       await ordersRepo.addEvent(tx, { orderId: order.id, type: "ORDER_PLACED", to: "PLACED", actorRole: user.role, actorId: user.id, data: { total } });
       const body = toOrderJson(order);
@@ -124,8 +128,8 @@ export const ordersService = {
     const order = await ordersRepo.findById(pool, id);
     if (!order) throw Errors.notFound("Order");
     if (!isParticipant(order, user)) throw Errors.forbidden("This order does not belong to you");
-    const events = await ordersRepo.events(pool, id);
-    return toOrderJson(order, events);
+    const [events, live] = await Promise.all([ordersRepo.events(pool, id), liveView(order)]);
+    return { ...toOrderJson(order, events), eta: live.eta, rider_location: live.rider_location, is_late: live.is_late, minutes_late: live.minutes_late };
   },
 
   async list(user: AuthUser, limit = 50) {

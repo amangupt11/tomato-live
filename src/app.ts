@@ -13,6 +13,10 @@ import { evalRouter } from "./modules/eval/eval.routes.js";
 import { ordersRouter } from "./modules/orders/orders.routes.js";
 import { ridersRouter } from "./modules/riders/riders.routes.js";
 import { registerDispatchListeners } from "./modules/dispatch/background.js";
+import { paymentsRouter } from "./modules/payments/payments.routes.js";
+import { supportRouter } from "./modules/support/support.routes.js";
+import { trackingRouter } from "./modules/tracking/tracking.routes.js";
+import { registerTrackingListeners } from "./modules/tracking/tracking.service.js";
 import { logger } from "./utils/logger.js";
 
 let listenersRegistered = false;
@@ -20,6 +24,7 @@ let listenersRegistered = false;
 export function createApp() {
   if (!listenersRegistered) {
     registerDispatchListeners(); // READY -> dispatch queue
+    registerTrackingListeners(); // status/assignment/payment -> Redis pub/sub -> SSE
     listenersRegistered = true;
   }
   const app = express();
@@ -43,15 +48,9 @@ export function createApp() {
   );
   app.use(helmet({ contentSecurityPolicy: false })); // API + Swagger UI; CSP off so /docs loads its inline assets
   app.use(cors());
-  // Keep the exact raw bytes: the payment webhook signature is computed over the raw body.
-  app.use(
-    express.json({
-      limit: "100kb",
-      verify: (req, _res, buf) => {
-        (req as Request).rawBody = Buffer.from(buf);
-      },
-    }),
-  );
+  // JSON for every route EXCEPT the payment webhook, which reads the raw bytes itself to verify the signature.
+  const jsonParser = express.json({ limit: "100kb" });
+  app.use((req, res, next) => (req.path === "/api/payments/webhook" ? next() : jsonParser(req, res, next)));
 
   // Liveness: used by UptimeRobot. Deliberately touches NO database, so pings don't keep Neon awake
   // (Neon's free plan has a monthly compute budget; an always-awake database would use it up).
@@ -65,7 +64,10 @@ export function createApp() {
   });
 
   app.use("/api/auth", authRouter);
+  app.use("/api/orders", trackingRouter); // GET /api/orders/:id/track (SSE; accepts ?token=)
   app.use("/api/orders", ordersRouter);
+  app.use("/api/payments", paymentsRouter);
+  app.use("/api/support", supportRouter);
   app.use("/api/riders", ridersRouter);
   app.use("/api/eval", evalRouter);
 

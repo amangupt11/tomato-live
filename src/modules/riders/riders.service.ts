@@ -2,6 +2,7 @@ import { pool } from "../../db/pool.js";
 import { Errors } from "../../utils/errors.js";
 import type { AuthUser } from "../auth/auth.types.js";
 import { assertSelfRider } from "../dispatch/offers.service.js";
+import { onRiderLocation } from "../tracking/tracking.service.js";
 import { getLocation, isOnlineAt, lastSeen, OFFLINE_AFTER_MS, saveLocation } from "./locationStore.js";
 
 export const ridersService = {
@@ -14,7 +15,9 @@ export const ridersService = {
   async ingestLocation(user: AuthUser, riderId: string, body: { lat: number; lng: number; speed_kmh?: number; heading?: number }) {
     assertSelfRider(user, riderId);
     const ts = Date.now();
-    await saveLocation({ riderId, lat: body.lat, lng: body.lng, ts, speedKmh: body.speed_kmh, heading: body.heading });
+    const loc = { riderId, lat: body.lat, lng: body.lng, ts, speedKmh: body.speed_kmh, heading: body.heading };
+    await saveLocation(loc);
+    await onRiderLocation(loc); // push location + new ETA to customers tracking this rider's orders (Redis pub/sub)
     return { rider_id: riderId, online: true, received_at: new Date(ts).toISOString() };
   },
 

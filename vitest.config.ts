@@ -19,6 +19,8 @@ export default defineConfig({
       DISPATCH_WORKER_CONCURRENCY: "10",
       RATE_LIMIT_DEFAULT_PER_MIN: "1000000",
       RATE_LIMIT_LOCATION_PER_MIN: "1000000",
+      RATE_LIMIT_SUPPORT_PER_MIN: "1000000",
+      WEBHOOK_SECRET: "whsec_aiopen_r2_test",
     },
   },
 });
