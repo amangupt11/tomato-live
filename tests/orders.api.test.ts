@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { pool } from "../src/db/pool.js";
 import { redis } from "../src/lib/redis.js";
+import { closeQueue } from "../src/modules/dispatch/queue.js";
 import { api, auth, makeActors, markPaid, NEAR, placeOrder } from "./helpers.js";
 
 let actors: Awaited<ReturnType<typeof makeActors>>;
@@ -10,6 +11,7 @@ beforeAll(async () => {
   actors = await makeActors({ riders: 2, restaurants: 2, customers: 2 });
 });
 afterAll(async () => {
+  await closeQueue();
   await pool.end();
   redis.disconnect();
 });

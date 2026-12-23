@@ -8,10 +8,12 @@ export const api = () => request(app);
 
 export const NEAR = { lat: 12.9716, lng: 77.5946 };
 
-export async function makeActors(n: { riders?: number; restaurants?: number; customers?: number } = {}) {
+export async function makeActors(
+  n: { riders?: number; restaurants?: number; customers?: number; capacity?: number; near?: { lat: number; lng: number } } = {},
+) {
   const res = await api()
     .post("/api/eval/actors")
-    .send({ riders: n.riders ?? 1, restaurants: n.restaurants ?? 1, customers: n.customers ?? 1, near: NEAR, rider_capacity: 2 });
+    .send({ riders: n.riders ?? 1, restaurants: n.restaurants ?? 1, customers: n.customers ?? 1, near: n.near ?? NEAR, rider_capacity: n.capacity ?? 2 });
   if (res.status !== 201) throw new Error(`eval actors failed: ${res.status} ${JSON.stringify(res.body)}`);
   return res.body as {
     riders: { id: string; token: string; capacity: number }[];
@@ -33,4 +35,47 @@ export async function placeOrder(customerToken: string, restaurantId: string, ke
 /** Until the payment webhook exists (Day 3), tests mark orders paid directly. */
 export async function markPaid(orderId: string) {
   await pool.query("UPDATE orders SET payment_status = 'PAID', paid_at = now() WHERE id = $1", [orderId]);
+}
+
+/** A fresh "city" per test (about 55 km apart), so riders from one test never get another test's orders. */
+let cityCounter = 0;
+export function newCity() {
+  cityCounter++;
+  return { lat: 15 + cityCounter * 0.5, lng: 75 + (process.pid % 7) * 0.01 };
+}
+
+/** Point at dKm north of p (1 degree of latitude ~ 111.2 km). */
+export const northOf = (p: { lat: number; lng: number }, dKm: number) => ({ lat: p.lat + dKm / 111.2, lng: p.lng });
+
+export async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, timeoutMs = 8000, everyMs = 50): Promise<T> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await fn();
+    if (v) return v as T;
+    if (Date.now() > end) throw new Error("waitFor timed out");
+    await new Promise((r) => setTimeout(r, everyMs));
+  }
+}
+
+export async function setStatus(token: string, orderId: string, status: string) {
+  return api().post(`/api/orders/${orderId}/status`).set(auth(token)).send({ status });
+}
+
+/** Place, pay and accept (not READY yet, so the test can position riders first). */
+export async function acceptedOrder(customerToken: string, restaurant: { id: string; token: string }) {
+  const placed = await placeOrder(customerToken, restaurant.id);
+  if (placed.status !== 201) throw new Error(`place failed ${placed.status} ${JSON.stringify(placed.body)}`);
+  await markPaid(placed.body.id);
+  const acc = await setStatus(restaurant.token, placed.body.id, "ACCEPTED");
+  if (acc.status !== 200) throw new Error(`accept failed ${JSON.stringify(acc.body)}`);
+  return placed.body as { id: string; pickup: { lat: number; lng: number } };
+}
+
+export async function ping(rider: { id: string; token: string }, p: { lat: number; lng: number }) {
+  return api().post(`/api/riders/${rider.id}/location`).set(auth(rider.token)).send(p);
+}
+
+export async function offersOf(rider: { id: string; token: string }) {
+  const r = await api().get(`/api/riders/${rider.id}/offers`).set(auth(rider.token));
+  return r.body.offers as { offer_id: string; order_id: string }[];
 }

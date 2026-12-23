@@ -14,12 +14,12 @@ live tracking over SSE, and an AI support endpoint grounded in real order data.
 |---|---|---|
 | M1 | Auth and roles (JWT: customer, restaurant, rider, admin), validation, one error format | ✅ Done |
 | M2 | Order state machine + idempotent order creation | ✅ Done |
-| M3 | Rider locations in Redis GEO, offline after 60 s | 🟡 Store done; ping endpoint on Day 2 |
-| M4 | Queue-driven dispatch, 30 s offers, no double assignment | ⏳ Day 2 |
+| M3 | Rider locations in Redis GEO, offline after 60 s | ✅ Done |
+| M4 | Queue-driven dispatch, 30 s offers, no double assignment | ✅ Done |
 | M5 | Live tracking (SSE) with ETA | ⏳ Day 3 |
 | M6 | Signed payment webhook | ⏳ Day 3 (tests mark orders paid directly for now) |
 | M7 | AI support with tool calls | ⏳ Day 3 |
-| G1 | Integration tests for dispatch races | ⏳ Day 2 |
+| G1 | Integration tests for dispatch races | ✅ Done (incl. 100 riders × 300 orders run) |
 | G2 | Simulator: 200 orders, 100 moving riders | ⏳ Day 3 |
 | Bonus | Rate limiting | ✅ Done |
 | Bonus | Batching 2 orders per rider, surge-aware assignment | ⏳ Day 4 |
@@ -77,6 +77,11 @@ For load tests, `POST /api/eval/actors` creates many actors with tokens (enabled
 | GET | `/api/orders` | any role | my orders (admin: all) |
 | GET | `/api/orders/:id` | participants, admin | includes `timeline` |
 | POST | `/api/orders/:id/status` | see rules | body `{"status": "...", "reason"?: "..."}` |
+| POST | `/api/riders/:id/location` | that rider | `{"lat","lng"}` every ~5 s; Redis only |
+| GET | `/api/riders/:id` | that rider, admin | online/offline, last ping, location, load |
+| GET | `/api/riders/:id/offers` | that rider, admin | `{"offers":[{"offer_id","order_id",...}]}` |
+| POST | `/api/riders/:id/offers/:offerId/accept` | that rider | atomic; late accept → `409 OFFER_EXPIRED` |
+| POST | `/api/riders/:id/offers/:offerId/reject` | that rider | order moves to the next rider at once |
 | POST | `/api/eval/actors` | test hook | only when `EVAL_ENABLED=true` |
 | GET | `/health` | anyone | liveness, no DB access (safe for uptime pings) |
 | GET | `/health/ready` | anyone | checks Postgres and Redis |
@@ -112,12 +117,35 @@ The brief does not fix this body, so common spellings are accepted (snake_case/c
 The server computes `total` from items. `total` from the client is used only when no items are sent.
 If `delivery` is missing, the customer's saved location is used.
 
+## How dispatch works
+
+1. Restaurant sets **READY** → the request only commits the status and puts a `dispatch` job on the BullMQ queue.
+2. The worker runs `GEOSEARCH` in Redis around the pickup point (**5 km, then 10 km**), drops riders silent for
+   **60 s**, and offers the order to the **nearest rider with a free slot** (load + open offers < capacity).
+   Nobody free → `NO_RIDER_AVAILABLE` in the timeline and a retry every 10 s.
+3. The offer lives **30 s**. A delayed `offer-timeout` job then expires it and dispatches to the next rider
+   (riders who rejected or let it expire are skipped for 2 minutes).
+4. **Accept** is one transaction with locks in a fixed order (order → offer → rider) and conditional writes:
+   offer still PENDING and not expired, order READY and unassigned, `active_orders < capacity`.
+
+**How double assignment is prevented** — four layers: the order row lock; conditional `UPDATE ... WHERE`;
+unique indexes (one PENDING and one ACCEPTED offer per order); `CHECK (active_orders <= capacity)`.
+
+**Rider accepts after the timeout** → `409 OFFER_EXPIRED`, nothing is assigned, the order has already moved on.
+The database time (`expires_at > now()`) decides, not the timer, so a slow timer can never let a late accept through.
+
+**If Redis loses its data** (free plan has no persistence) → a marker key disappears, and the reconciler rebuilds
+the queue from Postgres (READY orders without a rider, open offers). Postgres is the source of truth.
+
 ## Decisions taken where the brief is open
 
 1. A payment webhook marks the order **PAID**; the restaurant still accepts it (it cannot accept before payment).
 2. Webhook with a timestamp older than 5 minutes → rejected (400). Same event id sent again with a valid
    signature → `200`, processed only once.
 3. Order body is accepted in several spellings (above).
+4. Dispatch radius 5 km, widened to 10 km; retry every 10 s when nobody is free (all configurable).
+5. Extra endpoints beyond the contract: offer **reject** and **rider status**.
+6. After assignment the order stays `READY` (with `rider_id` set) until the rider picks it up.
 
 ## AI usage log
 
@@ -125,3 +153,4 @@ If `delivery` is missing, the customer's saved location is used.
 |---|---|---|---|
 | 23 Dec | Claude | Requirement breakdown, free-tier research (Render, Neon, Upstash), stack choice | Read official pricing/limits pages |
 | 23 Dec | Claude | Day 1 code: config, schema, auth, state machine, idempotency, eval hook, rate limit, tests | Ran all tests locally; broke idempotency and the row lock on purpose to confirm tests catch it |
+| 23 Dec | Claude | Day 2 code: location store, BullMQ dispatch, offers, timeouts, reconciler, race tests | 44 tests incl. 100 riders × 300 orders; removed each safety check on purpose to confirm a test fails; ran the real server with 30 s timers and wiped Redis to verify recovery |

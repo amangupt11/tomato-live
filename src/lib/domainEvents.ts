@@ -5,11 +5,14 @@ import { logger } from "../utils/logger.js";
 /**
  * In-process events, emitted only AFTER a database transaction commits.
  * Modules listen here instead of calling each other directly:
- *   orders -> "order.status_changed" -> dispatch (enqueue on READY), tracking (push to customer)
+ *   orders   -> "order.status_changed" -> dispatch (enqueue on READY), tracking (push to customer)
+ *   dispatch -> "offer.created", "order.assigned" -> tracking
  * Listeners must be fast and must not throw; heavy work goes to the BullMQ queue.
  */
 export interface DomainEvents {
   "order.status_changed": { order: OrderRow; from: string | null; to: string; actorRole: string | null };
+  "offer.created": { offerId: string; orderId: string; riderId: string; expiresAt: Date; distanceKm: number };
+  "order.assigned": { order: OrderRow; riderId: string; offerId: string };
 }
 
 class TypedBus {

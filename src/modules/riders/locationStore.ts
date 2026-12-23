@@ -1,3 +1,4 @@
+import { env } from "../../config/env.js";
 import { redis } from "../../lib/redis.js";
 
 // Rider locations live only in Redis (they change every 5 seconds; Postgres would be too slow and costly).
@@ -8,7 +9,7 @@ export const GEO_KEY = "riders:geo";
 export const LASTSEEN_KEY = "riders:lastseen";
 export const locKey = (riderId: string) => `rider:loc:${riderId}`;
 
-export const OFFLINE_AFTER_MS = 60_000;
+export const OFFLINE_AFTER_MS = env.RIDER_OFFLINE_AFTER_MS;
 
 export interface RiderLocation {
   riderId: string;
@@ -59,7 +60,39 @@ export async function getLocation(riderId: string): Promise<RiderLocation | null
   };
 }
 
-export async function isOnline(riderId: string, now = Date.now()): Promise<boolean> {
+export async function lastSeen(riderId: string): Promise<number | null> {
   const score = await redis.zscore(LASTSEEN_KEY, riderId);
-  return score !== null && now - Number(score) <= OFFLINE_AFTER_MS;
+  return score === null ? null : Number(score);
+}
+
+export const isOnlineAt = (lastSeenMs: number | null, now = Date.now()) => lastSeenMs !== null && now - lastSeenMs <= OFFLINE_AFTER_MS;
+
+export interface NearbyRider {
+  riderId: string;
+  distanceKm: number;
+}
+
+/**
+ * Online riders within radiusKm of a point, nearest first.
+ * GEOSEARCH is O(N+log M) over the area searched; then one ZMSCORE drops riders silent for 60 s.
+ */
+export async function findNearbyOnline(lat: number, lng: number, radiusKm: number, limit = 500, now = Date.now()): Promise<NearbyRider[]> {
+  const raw = (await redis.call(
+    "GEOSEARCH", GEO_KEY, "FROMLONLAT", String(lng), String(lat), "BYRADIUS", String(radiusKm), "km", "ASC", "COUNT", String(limit), "WITHDIST",
+  )) as [string, string][];
+  if (raw.length === 0) return [];
+  const scores = (await redis.call("ZMSCORE", LASTSEEN_KEY, ...raw.map(([id]) => id))) as (string | null)[];
+  const out: NearbyRider[] = [];
+  raw.forEach(([id, dist], i) => {
+    const seen = scores[i] == null ? null : Number(scores[i]);
+    if (isOnlineAt(seen, now)) out.push({ riderId: id, distanceKm: Number(dist) });
+  });
+  return out;
+}
+
+/** Remove riders silent for longer than the offline window from the GEO set (they stay in lastseen for status). */
+export async function sweepOffline(now = Date.now()): Promise<string[]> {
+  const stale = await redis.zrangebyscore(LASTSEEN_KEY, "-inf", String(now - OFFLINE_AFTER_MS));
+  if (stale.length) await redis.zrem(GEO_KEY, ...stale);
+  return stale;
 }

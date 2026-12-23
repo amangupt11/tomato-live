@@ -36,6 +36,21 @@ const schema = z.object({
   RATE_LIMIT_LOGIN_PER_MIN: z.coerce.number().int().positive().default(20),
   RATE_LIMIT_SUPPORT_PER_MIN: z.coerce.number().int().positive().default(20),
 
+  // Dispatch (all have production defaults; tests shorten the timers)
+  DISPATCH_RADIUS_KM: z.coerce.number().positive().default(5),
+  DISPATCH_MAX_RADIUS_KM: z.coerce.number().positive().default(10),
+  OFFER_TIMEOUT_MS: z.coerce.number().int().positive().default(30_000),
+  DISPATCH_RETRY_MS: z.coerce.number().int().positive().default(10_000),
+  // A rider who rejected or let an offer expire is not offered the same order again for this long
+  DISPATCH_REOFFER_COOLDOWN_MS: z.coerce.number().int().nonnegative().default(120_000),
+  DISPATCH_WORKER_CONCURRENCY: z.coerce.number().int().positive().default(10),
+  RIDER_OFFLINE_AFTER_MS: z.coerce.number().int().positive().default(60_000),
+  // Turn background jobs off for a pure API process (e.g. some tests). Default on: one deployable.
+  WORKERS_ENABLED: z
+    .string()
+    .optional()
+    .transform((v) => v !== "false"),
+
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 

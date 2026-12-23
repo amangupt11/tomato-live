@@ -11,15 +11,36 @@ import { requestId } from "./middleware/requestId.js";
 import { authRouter } from "./modules/auth/auth.routes.js";
 import { evalRouter } from "./modules/eval/eval.routes.js";
 import { ordersRouter } from "./modules/orders/orders.routes.js";
+import { ridersRouter } from "./modules/riders/riders.routes.js";
+import { registerDispatchListeners } from "./modules/dispatch/background.js";
 import { logger } from "./utils/logger.js";
 
+let listenersRegistered = false;
+
 export function createApp() {
+  if (!listenersRegistered) {
+    registerDispatchListeners(); // READY -> dispatch queue
+    listenersRegistered = true;
+  }
   const app = express();
   app.set("trust proxy", 1); // Render puts one proxy in front of us; needed for the real client IP.
   app.disable("x-powered-by");
 
   app.use(requestId);
-  app.use(pinoHttp({ logger, genReqId: (req) => (req as Request).requestId, autoLogging: { ignore: (req) => req.url === "/health" } }));
+  // Short request logs (method, path, status, time). Full headers would flood the logs:
+  // 100 riders pinging every 5 s is 20 requests per second.
+  app.use(
+    pinoHttp({
+      logger,
+      genReqId: (req) => (req as Request).requestId,
+      autoLogging: { ignore: (req) => req.url === "/health" || req.method === "HEAD" },
+      customLogLevel: (_req, res, err) => (err || res.statusCode >= 500 ? "error" : res.statusCode >= 400 ? "warn" : "info"),
+      serializers: {
+        req: (req: { id: string; method: string; url: string }) => ({ id: req.id, method: req.method, url: req.url.split("?")[0] }),
+        res: (res: { statusCode: number }) => ({ status: res.statusCode }),
+      },
+    }),
+  );
   app.use(helmet({ contentSecurityPolicy: false })); // API + Swagger UI; CSP off so /docs loads its inline assets
   app.use(cors());
   // Keep the exact raw bytes: the payment webhook signature is computed over the raw body.
@@ -45,6 +66,7 @@ export function createApp() {
 
   app.use("/api/auth", authRouter);
   app.use("/api/orders", ordersRouter);
+  app.use("/api/riders", ridersRouter);
   app.use("/api/eval", evalRouter);
 
   // OpenAPI docs (built after all routers above have registered their paths)

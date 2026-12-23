@@ -4,6 +4,7 @@ import { domainEvents } from "../../lib/domainEvents.js";
 import { AppError, Errors } from "../../utils/errors.js";
 import type { AuthUser } from "../auth/auth.types.js";
 import { usersRepo } from "../auth/auth.repository.js";
+import { offersRepo } from "../dispatch/offers.repository.js";
 import type { CreateOrderInput } from "./orders.schemas.js";
 import { idempotencyRepo, ordersRepo, restaurantsRepo, type OrderEventRow, type OrderRow } from "./orders.repository.js";
 import { assertTransition, isParticipant, STATUS_TIMESTAMP, type OrderStatus } from "./stateMachine.js";
@@ -150,6 +151,8 @@ export const ordersService = {
       }
       const updated = await ordersRepo.setStatus(tx, id, to, STATUS_TIMESTAMP[to], extra);
 
+      // A cancelled order must not be accepted by anyone: close its open offer (same transaction, order already locked).
+      if (to === "CANCELLED") await offersRepo.cancelPendingForOrder(tx, id);
       // Free the rider's slot when the order leaves their hands.
       if (order.rider_id && (to === "DELIVERED" || to === "CANCELLED")) {
         await tx.query("UPDATE riders SET active_orders = active_orders - 1 WHERE id = $1 AND active_orders > 0", [order.rider_id]);
