@@ -1,0 +1,59 @@
+import cors from "cors";
+import express, { type Request, type Response } from "express";
+import helmet from "helmet";
+import { pinoHttp } from "pino-http";
+import swaggerUi from "swagger-ui-express";
+import { pool } from "./db/pool.js";
+import { openApiDocument } from "./docs/openapi.js";
+import { redis } from "./lib/redis.js";
+import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
+import { requestId } from "./middleware/requestId.js";
+import { authRouter } from "./modules/auth/auth.routes.js";
+import { evalRouter } from "./modules/eval/eval.routes.js";
+import { ordersRouter } from "./modules/orders/orders.routes.js";
+import { logger } from "./utils/logger.js";
+
+export function createApp() {
+  const app = express();
+  app.set("trust proxy", 1); // Render puts one proxy in front of us; needed for the real client IP.
+  app.disable("x-powered-by");
+
+  app.use(requestId);
+  app.use(pinoHttp({ logger, genReqId: (req) => (req as Request).requestId, autoLogging: { ignore: (req) => req.url === "/health" } }));
+  app.use(helmet({ contentSecurityPolicy: false })); // API + Swagger UI; CSP off so /docs loads its inline assets
+  app.use(cors());
+  // Keep the exact raw bytes: the payment webhook signature is computed over the raw body.
+  app.use(
+    express.json({
+      limit: "100kb",
+      verify: (req, _res, buf) => {
+        (req as Request).rawBody = Buffer.from(buf);
+      },
+    }),
+  );
+
+  // Liveness: used by UptimeRobot. Deliberately touches NO database, so pings don't keep Neon awake
+  // (Neon's free plan has a monthly compute budget; an always-awake database would use it up).
+  app.get("/health", (_req, res) => res.json({ status: "ok", uptime_s: Math.round(process.uptime()) }));
+
+  // Readiness: checks real dependencies. Use it by hand or in deploy checks, not every 5 minutes.
+  app.get("/health/ready", async (_req: Request, res: Response) => {
+    const [db, cache] = await Promise.allSettled([pool.query("SELECT 1"), redis.ping()]);
+    const ok = db.status === "fulfilled" && cache.status === "fulfilled";
+    res.status(ok ? 200 : 503).json({ status: ok ? "ok" : "degraded", db: db.status === "fulfilled" ? "ok" : "down", redis: cache.status === "fulfilled" ? "ok" : "down" });
+  });
+
+  app.use("/api/auth", authRouter);
+  app.use("/api/orders", ordersRouter);
+  app.use("/api/eval", evalRouter);
+
+  // OpenAPI docs (built after all routers above have registered their paths)
+  const doc = openApiDocument();
+  app.get("/docs/openapi.json", (_req, res) => res.json(doc));
+  app.use("/docs", swaggerUi.serve, swaggerUi.setup(doc, { customSiteTitle: "Tomato Live API" }));
+  app.get("/", (_req, res) => res.redirect("/docs"));
+
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+  return app;
+}
