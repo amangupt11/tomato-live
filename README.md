@@ -6,7 +6,7 @@ live tracking over SSE, and an AI support endpoint grounded in real order data.
 
 - **Live API:** `https://<your-service>.onrender.com` (docs at `/docs`)
 - **Stack:** Node.js 22, TypeScript, Express 5, Zod, PostgreSQL (Neon), Redis (Render Key Value), BullMQ, SSE, JWT, Gemini
-- **Architecture:** see [ARCHITECTURE.md](ARCHITECTURE.md) *(added on Day 4)*
+- **Architecture:** see [ARCHITECTURE.md](ARCHITECTURE.md) (diagrams, data model, how double assignment is prevented, trade-offs)
 
 ## Feature status
 
@@ -22,7 +22,8 @@ live tracking over SSE, and an AI support endpoint grounded in real order data.
 | G1 | Integration tests for dispatch races | ✅ Done (incl. 100 riders × 300 orders run) |
 | G2 | Simulator: 200 orders, 100 moving riders | ✅ Done (`npm run simulate`) |
 | Bonus | Rate limiting | ✅ Done |
-| Bonus | Batching 2 orders per rider, surge-aware assignment | ⏳ Day 4 |
+| Bonus | Batching 2 orders from the same restaurant on one trip | ✅ Done |
+| Bonus | Surge-aware assignment (wide search, oldest first, honest ETA/promise) | ✅ Done |
 
 ## Run locally
 
@@ -87,6 +88,9 @@ For load tests, `POST /api/eval/actors` creates many actors with tokens (enabled
 | POST | `/api/support/ask` | customer, admin | `{"order_id"?, "question"}` — AI answer grounded in real data |
 | GET | `/api/support/delays` | admin | late orders with classified reason |
 | GET | `/api/support/ai-status` | admin | Gemini model in use; `?probe=true` sends one test request |
+| GET | `/api/restaurants` | any role | list restaurants (find a `restaurant_id`) |
+| GET | `/api/restaurants/:id/surge` | any role | waiting orders vs free riders, extra minutes added |
+| POST | `/api/admin/cleanup` | admin | cancel stale unfinished orders, repair rider loads (`dry_run` to count) |
 | POST | `/api/eval/actors` | test hook | only when `EVAL_ENABLED=true` |
 | GET | `/health` | anyone | liveness, no DB access (safe for uptime pings) |
 | GET | `/health/ready` | anyone | checks Postgres and Redis |
@@ -120,6 +124,8 @@ The brief does not fix this body, so common spellings are accepted (snake_case/c
 ```
 
 The server computes `total` from items. `total` from the client is used only when no items are sent.
+An item sent **without a price** is charged a flat demo price of **100** (the brief defines no menu), and an order
+with only `restaurant_id` gets one demo item at 100, so every order has a real `total` to pay.
 If `delivery` is missing, the customer's saved location is used.
 
 ## How dispatch works
@@ -141,6 +147,24 @@ The database time (`expires_at > now()`) decides, not the timer, so a slow timer
 
 **If Redis loses its data** (free plan has no persistence) → a marker key disappears, and the reconciler rebuilds
 the queue from Postgres (READY orders without a rider, open offers). Postgres is the source of truth.
+
+## Batching and surge (bonus)
+
+**Batching.** A rider already carrying an order (assigned, not yet picked up) from the same restaurant
+(pickup within 0.5 km) whose drop is within 2 km of the new order's drop is preferred for the new order, as
+long as they are at most 2 km further away than the nearest free rider. Capacity 2 still applies. The offer
+shows `batched_with: [<order id>]`, and the timeline event records it.
+
+**Surge.** Each dispatch run counts READY orders without a rider and online riders with a free slot within
+10 km. If waiting orders ≥ 3 and outnumber free riders:
+1. the worker searches the full 10 km at once (no time lost on the 5 km pass);
+2. the queue serves the orders that became READY earliest first (BullMQ priority by ready time);
+3. ETAs before assignment and the **promised time of new orders** include the expected extra wait
+   (5–20 min), so customers are told the truth. See `GET /api/restaurants/:id/surge`.
+
+**Retry slow-down.** With nobody free, retries wait 10 s, 20 s, 40 s, then 60 s, and stop after 2 hours
+(`DISPATCH_STALLED`, listed in `/api/support/delays`). This keeps abandoned test orders from holding the
+database awake.
 
 ## Live tracking (SSE)
 
@@ -220,6 +244,13 @@ delivers, watches 5 orders over SSE, and prints a report. Settings via env vars 
 Local run (fast-forward: `PING_MS=1000 SPEED_KMH=200`): **200/200 delivered, 0 double assignments, 0 capacity
 breaches, 0 server errors**.
 
+## Operating the live demo
+
+- After running the simulator against the live site, cancel leftover test orders:
+  `POST /api/admin/cleanup` with `{"older_than_minutes": 0}` (admin token). Use `"dry_run": true` first to count.
+- `GET /health` is for uptime pings (no database access). `GET /health/ready` checks Postgres and Redis.
+- `GET /api/support/ai-status?probe=true` (admin) checks the Gemini key and model.
+
 ## Decisions taken where the brief is open
 
 1. A payment webhook marks the order **PAID**; the restaurant still accepts it (it cannot accept before payment).
@@ -232,6 +263,9 @@ breaches, 0 server errors**.
 7. Webhook `amount` must equal the order total.
 8. "Late" = past `promised_at` (15 min cooking + travel at 20 km/h + 5 min buffer, fixed when the order is placed).
 9. Support body `{"order_id"?, "question"}`; without order_id the customer's latest active order is used.
+10. Batching and surge rules as described above; dispatch stops retrying after 2 hours.
+11. Items without a price cost a demo price of 100; rate limits are generous (300 pings / 1200 requests per
+    user per minute) so a fast load test is not mistaken for abuse; login stays at 20/min per IP.
 
 ## AI usage log
 
@@ -242,3 +276,4 @@ breaches, 0 server errors**.
 | 23 Dec | Claude | Day 2 code: location store, BullMQ dispatch, offers, timeouts, reconciler, race tests | 44 tests incl. 100 riders × 300 orders; removed each safety check on purpose to confirm a test fails; ran the real server with 30 s timers and wiped Redis to verify recovery |
 | 24 Dec | Claude | Day 3 code: payment webhook, SSE tracking + ETA, AI support (Gemini tools + guardrails), delay classifier, simulator | 70 tests (webhook forgery/replay/races, real SSE stream, fake-model guardrail tests); simulator 200/200 delivered locally; broke the replay window and de-duplication on purpose to confirm tests fail. Gemini itself could not be called from the build sandbox: verified on the live deployment |
 | 24 Dec | Claude | Fix: live test showed the default model name was not found (404) → stable default model, automatic model discovery, admin AI status endpoint | Reproduced the 404 path with a stubbed client in tests; live check via /api/support/ai-status |
+| 24 Dec | Claude | Day 4: batching, surge, retry slow-down/stop, admin cleanup, restaurants list, stricter AI guardrail, ARCHITECTURE.md | 81 tests, run 5x in a row to remove a flaky test (test cities repeated across files); simulator 200/200 delivered with 35 batched offers; the live AI answer "being prepared" (while PLACED) is now a guardrail test case |

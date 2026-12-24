@@ -13,6 +13,7 @@ export const REASONS = {
   RESTAURANT_NOT_RESPONDING: "The restaurant has not accepted the order yet",
   KITCHEN_DELAY: "The restaurant is taking longer than usual to prepare the food",
   NO_RIDER_AVAILABLE: "No delivery partner was free nearby",
+  DISPATCH_STALLED: "No delivery partner could be found for over 2 hours; our team needs to step in",
   RIDERS_DECLINING: "Several delivery partners declined or missed the delivery request",
   RIDER_ASSIGNMENT_SLOW: "Finding a delivery partner is taking longer than usual",
   RIDER_OFFLINE: "The delivery partner's app has stopped sending location updates",
@@ -88,7 +89,7 @@ export function analyzeDelay(o: OrderRow, events: OrderEventRow[], riderOnline: 
       code = "KITCHEN_DELAY";
       break;
     case "RIDER_ASSIGNMENT":
-      code = count("NO_RIDER_AVAILABLE") > 0 ? "NO_RIDER_AVAILABLE" : count("OFFER_REJECTED") + count("OFFER_EXPIRED") >= 2 ? "RIDERS_DECLINING" : "RIDER_ASSIGNMENT_SLOW";
+      code = count("DISPATCH_STALLED") > 0 && !worst.done ? "DISPATCH_STALLED" : count("NO_RIDER_AVAILABLE") > 0 ? "NO_RIDER_AVAILABLE" : count("OFFER_REJECTED") + count("OFFER_EXPIRED") >= 2 ? "RIDERS_DECLINING" : "RIDER_ASSIGNMENT_SLOW";
       break;
     case "RIDER_TO_RESTAURANT":
       code = !worst.done && riderOnline === false ? "RIDER_OFFLINE" : "RIDER_DELAYED_TO_RESTAURANT";

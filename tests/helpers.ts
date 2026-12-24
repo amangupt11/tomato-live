@@ -38,11 +38,13 @@ export async function markPaid(orderId: string) {
   await pool.query("UPDATE orders SET payment_status = 'PAID', paid_at = now() WHERE id = $1", [orderId]);
 }
 
-/** A fresh "city" per test (about 55 km apart), so riders from one test never get another test's orders. */
-let cityCounter = 0;
+/**
+ * A fresh random "city" per test, so riders from one test never get another test's orders.
+ * (Random, not a counter: each test file runs in its own process, so a counter would repeat
+ * the same cities across files.) Area ~2,200 km x 1,600 km: two tests landing within 20 km is very unlikely.
+ */
 export function newCity() {
-  cityCounter++;
-  return { lat: 15 + cityCounter * 0.5, lng: 75 + (process.pid % 7) * 0.01 };
+  return { lat: 10 + Math.random() * 20, lng: 70 + Math.random() * 15 };
 }
 
 /** Point at dKm north of p (1 degree of latitude ~ 111.2 km). */

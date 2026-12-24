@@ -6,7 +6,7 @@
  *
  * Settings (env vars):
  *   BASE_URL=http://localhost:3000   RIDERS=100   ORDERS=200   RESTAURANTS=10   CUSTOMERS=50
- *   WEBHOOK_SECRET=whsec_aiopen_r2_test   NEAR=12.9716,77.5946   SPREAD_KM=2
+ *   WEBHOOK_SECRET=whsec_aiopen_r2_test   NEAR=21.1458,79.0882 (Nagpur)   SPREAD_KM=2
  *   PING_MS=5000         rider ping interval (real apps: 5 s)
  *   SPEED_KMH=30         rider movement speed (raise it to fast-forward the simulation)
  *   ORDER_WINDOW_S=60    orders are spread over this many seconds
@@ -18,6 +18,9 @@
  *   - every order assigned to exactly one rider (no double assignment)
  *   - no rider ever holding more than its capacity
  *   - time from READY to rider assigned (p50 / p95), deliveries completed, SSE events received
+ *
+ * After running against the LIVE site, clean up with POST /api/admin/cleanup (admin) so test orders
+ * do not stay active.
  */
 import { createHmac, randomUUID } from "node:crypto";
 
@@ -28,7 +31,8 @@ const cfg = {
   restaurants: Number(process.env.RESTAURANTS ?? 10),
   customers: Number(process.env.CUSTOMERS ?? 50),
   secret: process.env.WEBHOOK_SECRET ?? "whsec_aiopen_r2_test",
-  near: (process.env.NEAR ?? "12.9716,77.5946").split(",").map(Number) as [number, number],
+  // Default away from the big metro centres, so a run on the live site does not overlap the judges' test area.
+  near: (process.env.NEAR ?? "21.1458,79.0882").split(",").map(Number) as [number, number],
   spreadKm: Number(process.env.SPREAD_KM ?? 2),
   pingMs: Number(process.env.PING_MS ?? 5000),
   speedKmh: Number(process.env.SPEED_KMH ?? 30),
@@ -61,7 +65,7 @@ const step = (from: Pt, to: Pt, km: number): Pt => {
 
 const stats = {
   http: 0, httpErrors: 0, timeouts: 0, created: 0, paid: 0, ready: 0, assigned: 0, pickedUp: 0, delivered: 0,
-  acceptOk: 0, accept409: 0, ignored: 0, sseEvents: 0, sseLocation: 0, doubleAssign: 0, capacityBreach: 0,
+  acceptOk: 0, accept409: 0, ignored: 0, batchedOffers: 0, sseEvents: 0, sseLocation: 0, doubleAssign: 0, capacityBreach: 0,
 };
 const assignMs: number[] = [];
 const errors = new Map<string, number>();
@@ -139,8 +143,9 @@ async function main() {
 
       // offers
       const offers = await call("GET", `/api/riders/${r.id}/offers`, r.token);
-      for (const off of (offers.body?.offers ?? []) as Array<{ offer_id: string; order_id: string }>) {
+      for (const off of (offers.body?.offers ?? []) as Array<{ offer_id: string; order_id: string; batched_with?: string[] }>) {
         if (ignored.has(off.offer_id)) continue;
+        if (off.batched_with?.length) stats.batchedOffers++;
         if (Math.random() * 100 < cfg.ignorePct) {
           ignored.add(off.offer_id);
           stats.ignored++;

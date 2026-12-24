@@ -10,6 +10,8 @@ export interface EtaInput {
   rider?: (Point & { speedKmh?: number }) | null;
   acceptedAt?: Date | null;
   readyAt?: Date | null;
+  /** Extra expected wait for a rider during surge (minutes). Only affects stages before a rider is assigned. */
+  surgeExtraMin?: number;
   now?: number;
 }
 
@@ -19,6 +21,7 @@ export interface Eta {
   stage: "PREPARING" | "WAITING_FOR_RIDER" | "RIDER_TO_RESTAURANT" | "ON_THE_WAY" | "DELIVERED" | "CANCELLED";
   remaining_km: number | null;
   method: string;
+  surge_extra_min?: number;
 }
 
 /**
@@ -52,6 +55,8 @@ export function computeEta(input: EtaInput): Eta {
   });
   const leg = roadKm(input.pickup, input.delivery);
   const speed = speedFor(input.rider?.speedKmh);
+  const surge = Math.max(0, input.surgeExtraMin ?? 0);
+  const withSurge = (e: Eta): Eta => (surge > 0 ? { ...make(e.stage, (e.minutes ?? 0) + surge, e.remaining_km ?? 0), surge_extra_min: surge } : e);
 
   switch (input.status) {
     case "DELIVERED":
@@ -64,7 +69,7 @@ export function computeEta(input: EtaInput): Eta {
       return make("ON_THE_WAY", minutesFor(km, speed), km);
     }
     case "READY": {
-      if (!input.rider) return make("WAITING_FOR_RIDER", RIDER_ASSIGN_MIN + minutesFor(leg, speed), leg);
+      if (!input.rider) return withSurge(make("WAITING_FOR_RIDER", RIDER_ASSIGN_MIN + minutesFor(leg, speed), leg));
       const toRestaurant = roadKm(input.rider, input.pickup);
       return make("RIDER_TO_RESTAURANT", minutesFor(toRestaurant + leg, speed), toRestaurant + leg);
     }
@@ -72,7 +77,7 @@ export function computeEta(input: EtaInput): Eta {
       // PLACED / ACCEPTED: food is not ready yet
       const cookStart = input.acceptedAt?.getTime() ?? now;
       const cookLeft = Math.max(0, cookStart + env.PREP_MINUTES * 60_000 - now) / 60_000;
-      return make("PREPARING", cookLeft + RIDER_ASSIGN_MIN + minutesFor(leg, speed), leg);
+      return withSurge(make("PREPARING", cookLeft + RIDER_ASSIGN_MIN + minutesFor(leg, speed), leg));
     }
   }
 }

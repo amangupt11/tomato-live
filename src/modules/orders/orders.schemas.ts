@@ -8,9 +8,12 @@ export const LatLng = z
   })
   .openapi("LatLng");
 
+/** Price used for an item sent without a price (the brief does not define menus or prices). Documented in the README. */
+export const DEMO_ITEM_PRICE = 100;
+
 const Item = z.object({
   name: z.string().trim().min(1).max(200).default("item"),
-  price: z.number().nonnegative().max(1_000_000),
+  price: z.number().nonnegative().max(1_000_000).default(DEMO_ITEM_PRICE),
   qty: z.number().int().min(1).max(100).default(1),
 });
 
@@ -33,7 +36,11 @@ function normalizeCreateOrder(raw: unknown): unknown {
   const items = Array.isArray(raw.items)
     ? raw.items.map((it) =>
         isObj(it)
-          ? { name: it.name ?? it.item_name ?? it.title, price: it.price ?? it.unit_price ?? it.unitPrice, qty: it.qty ?? it.quantity }
+          ? {
+              name: it.name ?? it.item_name ?? it.title ?? (it.menu_item_id ?? it.item_id ?? it.id ? `item ${String(it.menu_item_id ?? it.item_id ?? it.id)}` : undefined),
+              price: it.price ?? it.unit_price ?? it.unitPrice,
+              qty: it.qty ?? it.quantity,
+            }
           : it,
       )
     : raw.items;
@@ -52,17 +59,16 @@ function normalizeCreateOrder(raw: unknown): unknown {
   };
 }
 
-const CanonicalCreateOrder = z
-  .object({
-    restaurant_id: z.uuid(),
-    items: z.array(Item).max(50).optional(),
-    total: z.number().nonnegative().max(10_000_000).optional(),
-    delivery: LatLng.optional(),
-  })
-  .refine((b) => (b.items && b.items.length > 0) || b.total !== undefined, {
-    message: "Provide items (with price) or total",
-    path: ["items"],
-  });
+/**
+ * If neither items nor total are sent, the order gets one demo item at DEMO_ITEM_PRICE,
+ * so a minimal {"restaurant_id": "..."} still creates a valid order with a total.
+ */
+const CanonicalCreateOrder = z.object({
+  restaurant_id: z.uuid(),
+  items: z.array(Item).max(50).optional(),
+  total: z.number().nonnegative().max(10_000_000).optional(),
+  delivery: LatLng.optional(),
+});
 
 export const CreateOrderBody = z.preprocess(normalizeCreateOrder, CanonicalCreateOrder);
 export type CreateOrderInput = z.infer<typeof CanonicalCreateOrder>;
@@ -71,8 +77,11 @@ export type CreateOrderInput = z.infer<typeof CanonicalCreateOrder>;
 export const CreateOrderDoc = z
   .object({
     restaurant_id: z.uuid(),
-    items: z.array(Item).optional().openapi({ example: [{ name: "Paneer Tikka", price: 249, qty: 2 }] }),
-    total: z.number().optional().openapi({ description: "Used only when items are not given" }),
+    items: z
+      .array(Item)
+      .optional()
+      .openapi({ example: [{ name: "Paneer Tikka", price: 249, qty: 2 }], description: `An item without price is charged ${DEMO_ITEM_PRICE} (demo price)` }),
+    total: z.number().optional().openapi({ description: `Used only when items are not given. Neither items nor total: one demo item at ${DEMO_ITEM_PRICE}` }),
     delivery: LatLng.optional().openapi({ description: "Defaults to the customer's saved location" }),
   })
   .openapi("CreateOrderBody");

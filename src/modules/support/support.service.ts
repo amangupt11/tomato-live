@@ -50,17 +50,40 @@ export function ruleAnswer(question: string, f: Facts): string {
   return parts.join(" ");
 }
 
+/** Plain meaning of each status, given to the AI so it never has to interpret a status code itself. */
+export const STATUS_MEANING: Record<string, string> = {
+  PLACED: "Order placed. Waiting for payment confirmation and for the restaurant to accept. The food is NOT being prepared yet.",
+  ACCEPTED: "The restaurant accepted the order and is preparing the food. No delivery partner yet.",
+  READY: "The food is ready at the restaurant. A delivery partner is being found or is going to the restaurant. Not picked up yet.",
+  PICKED_UP: "The delivery partner has the food and is on the way to the customer.",
+  DELIVERED: "The order has been delivered.",
+  CANCELLED: "The order was cancelled.",
+};
+
 /**
- * Guardrail: reject an AI answer that claims a status the order does not have.
- * (e.g. says "delivered" while the order is READY). Then the rule-based answer is used instead.
+ * Guardrail: reject an AI answer that claims something the real data does not support,
+ * e.g. "being prepared" while the order is only PLACED, or "delivered" while READY.
+ * Then the rule-based answer (built from the same facts) is used instead.
  */
-const CLAIMS: Array<{ status: string; pattern: RegExp }> = [
-  { status: "DELIVERED", pattern: /\b(has been|was|is|got)\s+(successfully\s+)?delivered\b|\bdelivery (is )?complete/i },
-  { status: "CANCELLED", pattern: /\b(has been|was|is)\s+cancel+ed\b/i },
-  { status: "PICKED_UP", pattern: /\b(has been|was)\s+picked up\b|\bout for delivery\b/i },
+const CLAIMS: Array<{ claim: string; pattern: RegExp; allowed: (f: { status: string; riderAssigned: boolean; paid: boolean }) => boolean }> = [
+  { claim: "DELIVERED", pattern: /\b(has been|was|is|got)\s+(successfully\s+)?delivered\b|\bdelivery (is |was )?complete/i, allowed: (f) => f.status === "DELIVERED" },
+  { claim: "CANCELLED", pattern: /\b(has been|was|is)\s+cancel+ed\b/i, allowed: (f) => f.status === "CANCELLED" },
+  { claim: "PICKED_UP", pattern: /\b(has been|was)\s+picked up\b|\bout for delivery\b|\bon (its|the) way to you\b/i, allowed: (f) => f.status === "PICKED_UP" },
+  {
+    claim: "PREPARING",
+    pattern: /\b(is|are|being|currently)\s+(being\s+)?(prepared|cooked|made)\b|\bpreparing (your|the) (food|order|meal)\b|\bin the kitchen\b/i,
+    allowed: (f) => f.status === "ACCEPTED",
+  },
+  { claim: "READY", pattern: /\b(is|was) (now )?ready (at|for)\b|\bready for pick-?up\b/i, allowed: (f) => f.status === "READY" },
+  {
+    claim: "RIDER_ASSIGNED",
+    pattern: /\b(delivery partner|rider|driver)\s+(has been|was|is)\s+assigned\b|\bassigned (a|your) (delivery partner|rider)\b/i,
+    allowed: (f) => f.riderAssigned,
+  },
+  { claim: "PAID", pattern: /\bpayment (has been |was |is )?(received|confirmed|successful|complete)\b/i, allowed: (f) => f.paid },
 ];
-export function contradictsFacts(text: string, status: string): string | null {
-  for (const c of CLAIMS) if (c.status !== status && c.pattern.test(text)) return `claims ${c.status} but order is ${status}`;
+export function contradictsFacts(text: string, facts: { status: string; riderAssigned: boolean; paid: boolean }): string | null {
+  for (const c of CLAIMS) if (c.pattern.test(text) && !c.allowed(facts)) return `claims ${c.claim} but order is ${facts.status}`;
   return null;
 }
 
@@ -89,6 +112,7 @@ function toolsFor(f: Facts): SupportTool[] {
       description: "Current status of the customer's order, payment status, items, total, and key timestamps.",
       run: async () => ({
         status: o.status,
+        status_meaning: STATUS_MEANING[o.status],
         payment_status: o.payment_status,
         total: Number(o.total),
         items: o.items,
@@ -142,7 +166,11 @@ export async function ask(user: AuthUser, input: { order_id?: string; question: 
     try {
       const out = await llm.answer(input.question, toolsFor(facts), ctrl.signal);
       const problem =
-        out.toolsUsed.length === 0 ? "answered without reading real data" : !out.text ? "empty answer" : contradictsFacts(out.text, order.status);
+        out.toolsUsed.length === 0
+          ? "answered without reading real data"
+          : !out.text
+            ? "empty answer"
+            : contradictsFacts(out.text, { status: order.status, riderAssigned: Boolean(order.rider_id), paid: order.payment_status === "PAID" });
       if (problem) fallbackReason = `AI answer rejected: ${problem}`;
       else {
         answer = out.text;

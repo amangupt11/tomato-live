@@ -31,8 +31,8 @@ const schema = z.object({
     .string()
     .optional()
     .transform((v) => v !== "false"),
-  RATE_LIMIT_DEFAULT_PER_MIN: z.coerce.number().int().positive().default(600),
-  RATE_LIMIT_LOCATION_PER_MIN: z.coerce.number().int().positive().default(60),
+  RATE_LIMIT_DEFAULT_PER_MIN: z.coerce.number().int().positive().default(1200),
+  RATE_LIMIT_LOCATION_PER_MIN: z.coerce.number().int().positive().default(300), // one ping per 200 ms; normal apps send 12/min
   RATE_LIMIT_LOGIN_PER_MIN: z.coerce.number().int().positive().default(20),
   RATE_LIMIT_SUPPORT_PER_MIN: z.coerce.number().int().positive().default(20),
 
@@ -44,6 +44,18 @@ const schema = z.object({
   // A rider who rejected or let an offer expire is not offered the same order again for this long
   DISPATCH_REOFFER_COOLDOWN_MS: z.coerce.number().int().nonnegative().default(120_000),
   DISPATCH_WORKER_CONCURRENCY: z.coerce.number().int().positive().default(10),
+  // When nobody is free, retries slow down 10 s -> 20 s -> 40 s -> 60 s (max), and stop after 2 hours (DISPATCH_STALLED).
+  // This stops abandoned orders from keeping the database awake all day (free-tier compute budget).
+  DISPATCH_RETRY_MAX_MS: z.coerce.number().int().positive().default(60_000),
+  DISPATCH_GIVE_UP_MS: z.coerce.number().int().positive().default(2 * 3600 * 1000),
+  // Batching: prefer a rider already going to the same restaurant (pickup within 0.5 km) with a drop within 2 km,
+  // as long as they are at most 2 km further away than the nearest free rider.
+  BATCH_PICKUP_KM: z.coerce.number().positive().default(0.5),
+  BATCH_DROP_KM: z.coerce.number().positive().default(2),
+  BATCH_MAX_EXTRA_KM: z.coerce.number().nonnegative().default(2),
+  // Surge: more waiting orders than free riders nearby (and at least SURGE_MIN_DEMAND waiting).
+  SURGE_MIN_DEMAND: z.coerce.number().int().positive().default(3),
+  SURGE_MAX_EXTRA_MINUTES: z.coerce.number().nonnegative().default(20),
   RIDER_OFFLINE_AFTER_MS: z.coerce.number().int().positive().default(60_000),
   // Turn background jobs off for a pure API process (e.g. some tests). Default on: one deployable.
   WORKERS_ENABLED: z

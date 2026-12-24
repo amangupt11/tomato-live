@@ -15,6 +15,8 @@ import { ridersRouter } from "./modules/riders/riders.routes.js";
 import { registerDispatchListeners } from "./modules/dispatch/background.js";
 import { paymentsRouter } from "./modules/payments/payments.routes.js";
 import { supportRouter } from "./modules/support/support.routes.js";
+import { adminRouter } from "./modules/admin/admin.routes.js";
+import { restaurantsRouter } from "./modules/restaurants/restaurants.routes.js";
 import { trackingRouter } from "./modules/tracking/tracking.routes.js";
 import { registerTrackingListeners } from "./modules/tracking/tracking.service.js";
 import { logger } from "./utils/logger.js";
@@ -39,7 +41,13 @@ export function createApp() {
       logger,
       genReqId: (req) => (req as Request).requestId,
       autoLogging: { ignore: (req) => req.url === "/health" || req.method === "HEAD" },
-      customLogLevel: (_req, res, err) => (err || res.statusCode >= 500 ? "error" : res.statusCode >= 400 ? "warn" : "info"),
+      customLogLevel: (req, res, err) => {
+        if (err || res.statusCode >= 500) return "error";
+        if (res.statusCode >= 400) return "warn";
+        // Rider pings and offer polling happen many times per second under load: log them only when they fail.
+        if (/^\/api\/riders\/[^/]+\/(location|offers)$/.test(req.url?.split("?")[0] ?? "")) return "silent";
+        return "info";
+      },
       serializers: {
         req: (req: { id: string; method: string; url: string }) => ({ id: req.id, method: req.method, url: req.url.split("?")[0] }),
         res: (res: { statusCode: number }) => ({ status: res.statusCode }),
@@ -68,6 +76,8 @@ export function createApp() {
   app.use("/api/orders", ordersRouter);
   app.use("/api/payments", paymentsRouter);
   app.use("/api/support", supportRouter);
+  app.use("/api/restaurants", restaurantsRouter);
+  app.use("/api/admin", adminRouter);
   app.use("/api/riders", ridersRouter);
   app.use("/api/eval", evalRouter);
 

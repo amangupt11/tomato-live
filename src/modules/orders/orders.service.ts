@@ -5,10 +5,11 @@ import { AppError, Errors } from "../../utils/errors.js";
 import type { AuthUser } from "../auth/auth.types.js";
 import { usersRepo } from "../auth/auth.repository.js";
 import { offersRepo } from "../dispatch/offers.repository.js";
-import type { CreateOrderInput } from "./orders.schemas.js";
+import { DEMO_ITEM_PRICE, type CreateOrderInput } from "./orders.schemas.js";
 import { idempotencyRepo, ordersRepo, restaurantsRepo, type OrderEventRow, type OrderRow } from "./orders.repository.js";
 import { promisedMinutes } from "../tracking/eta.js";
 import { liveView } from "../tracking/tracking.service.js";
+import { getSurge } from "../dispatch/surge.js";
 import { assertTransition, isParticipant, STATUS_TIMESTAMP, type OrderStatus } from "./stateMachine.js";
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -89,7 +90,10 @@ export const ordersService = {
         delivery = { lat: customer.lat, lng: customer.lng };
       }
 
-      const items = input.items ?? [];
+      const surge = await getSurge(restaurant.lat, restaurant.lng);
+      const surgeExtra = surge?.active ? surge.extra_minutes : 0;
+      // No items and no total: one demo item (see DEMO_ITEM_PRICE), so every order has a real total to pay.
+      const items = input.items?.length ? input.items : input.total === undefined ? [{ name: "item", price: DEMO_ITEM_PRICE, qty: 1 }] : [];
       // Server computes the total from items; the client total is used only when no items are sent.
       const total = items.length > 0 ? round2(items.reduce((sum, it) => sum + it.price * it.qty, 0)) : round2(input.total!);
 
@@ -100,7 +104,8 @@ export const ordersService = {
         total,
         pickup: { lat: restaurant.lat, lng: restaurant.lng },
         delivery,
-        promisedMinutes: promisedMinutes({ lat: restaurant.lat, lng: restaurant.lng }, delivery),
+        // During surge the promise includes the expected extra wait for a rider (honest promise).
+        promisedMinutes: promisedMinutes({ lat: restaurant.lat, lng: restaurant.lng }, delivery) + surgeExtra,
       });
       await ordersRepo.addEvent(tx, { orderId: order.id, type: "ORDER_PLACED", to: "PLACED", actorRole: user.role, actorId: user.id, data: { total } });
       const body = toOrderJson(order);

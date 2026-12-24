@@ -95,6 +95,17 @@ describe("POST /api/orders (idempotent create)", () => {
     expect(b.body.total).toBe(99);
   });
 
+  it("items without a price use the documented demo price; a bare {restaurant_id} gets one demo item", async () => {
+    const a = await api().post("/api/orders").set(auth(cust().token)).set("Idempotency-Key", randomUUID())
+      .send({ restaurant_id: rest().id, items: [{ menu_item_id: "m-42", quantity: 3 }] });
+    expect(a.status).toBe(201);
+    expect(a.body.total).toBe(300);
+    expect(a.body.items[0]).toMatchObject({ name: "item m-42", price: 100, qty: 3 });
+    const b = await api().post("/api/orders").set(auth(cust().token)).set("Idempotency-Key", randomUUID()).send({ restaurant_id: rest().id });
+    expect(b.status).toBe(201);
+    expect(b.body.total).toBe(100);
+  });
+
   it("same key + same body returns the same order (no duplicate)", async () => {
     const key = randomUUID();
     const first = await placeOrder(cust().token, rest().id, key);

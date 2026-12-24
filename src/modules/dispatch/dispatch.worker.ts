@@ -9,8 +9,8 @@ let worker: Worker | null = null;
 
 async function process(job: Job) {
   if (job.name === "dispatch") {
-    const { orderId, reason } = job.data as DispatchJob;
-    const res = await dispatchOrder(orderId);
+    const { orderId, reason, noRider } = job.data as DispatchJob;
+    const res = await dispatchOrder(orderId, noRider ?? 0);
     logger.debug({ orderId, reason, ...res }, "dispatch job done");
     return res;
   }

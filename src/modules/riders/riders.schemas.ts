@@ -42,6 +42,7 @@ export const OfferSchema = z
     expires_at: z.string(),
     expires_in_s: z.number(),
     distance_km: z.number().nullable(),
+    batched_with: z.array(z.uuid()).openapi({ description: "Batching: orders from the same restaurant you already carry" }),
     total: z.number(),
     restaurant_id: z.uuid(),
     pickup: z.object({ lat: z.number(), lng: z.number() }),

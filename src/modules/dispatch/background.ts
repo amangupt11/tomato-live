@@ -13,7 +13,7 @@ import { closeQueue, enqueueDispatch, scheduleOfferTimeout } from "./queue.js";
  */
 export function registerDispatchListeners() {
   domainEvents.on("order.status_changed", async ({ order, to }) => {
-    if (to === "READY") await enqueueDispatch(order.id, "order_ready");
+    if (to === "READY") await enqueueDispatch(order.id, "order_ready", 0, { readyAt: order.ready_at });
   });
 }
 
@@ -28,8 +28,8 @@ export function registerDispatchListeners() {
 const MARKER_KEY = "tomato:queue-state-ok";
 
 export async function reconcile(trigger: string): Promise<{ orders: number; offers: number }> {
-  const { rows: orders } = await pool.query<{ id: string }>(
-    "SELECT id FROM orders WHERE status = 'READY' AND rider_id IS NULL ORDER BY ready_at",
+  const { rows: orders } = await pool.query<{ id: string; ready_at: Date | null }>(
+    "SELECT id, ready_at FROM orders WHERE status = 'READY' AND rider_id IS NULL ORDER BY ready_at",
   );
   const { rows: offers } = await pool.query<{ id: string; overdue: boolean }>(
     "SELECT id, expires_at <= now() AS overdue FROM offers WHERE status = 'PENDING'",
@@ -38,7 +38,7 @@ export async function reconcile(trigger: string): Promise<{ orders: number; offe
     if (o.overdue) await expireOffer(o.id);
     else await scheduleOfferTimeout(o.id);
   }
-  for (const o of orders) await enqueueDispatch(o.id, `reconcile:${trigger}`);
+  for (const o of orders) await enqueueDispatch(o.id, `reconcile:${trigger}`, 0, { readyAt: o.ready_at });
   const tracked = await rebuildTracking();
   await redis.set(MARKER_KEY, new Date().toISOString());
   if (orders.length || offers.length || tracked) logger.info({ trigger, orders: orders.length, offers: offers.length, tracked }, "reconciled dispatch state");

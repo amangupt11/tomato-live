@@ -146,10 +146,18 @@ describe("AI support (M7)", () => {
   });
 
   it("guardrail patterns", () => {
-    expect(contradictsFacts("Your order has been delivered.", "READY")).toMatch(/DELIVERED/);
-    expect(contradictsFacts("It will be delivered in about 10 minutes.", "PICKED_UP")).toBeNull();
-    expect(contradictsFacts("Your order was cancelled.", "ACCEPTED")).toMatch(/CANCELLED/);
-    expect(contradictsFacts("It is out for delivery.", "READY")).toMatch(/PICKED_UP/);
-    expect(contradictsFacts("It has been delivered.", "DELIVERED")).toBeNull();
+    const f = (status: string, riderAssigned = false, paid = true) => ({ status, riderAssigned, paid });
+    expect(contradictsFacts("Your order has been delivered.", f("READY"))).toMatch(/DELIVERED/);
+    expect(contradictsFacts("It will be delivered in about 10 minutes.", f("PICKED_UP"))).toBeNull();
+    expect(contradictsFacts("Your order was cancelled.", f("ACCEPTED"))).toMatch(/CANCELLED/);
+    expect(contradictsFacts("It is out for delivery.", f("READY"))).toMatch(/PICKED_UP/);
+    expect(contradictsFacts("It has been delivered.", f("DELIVERED"))).toBeNull();
+    // the real live answer that slipped through on Day 3: PLACED + payment pending, but "being prepared"
+    expect(contradictsFacts("Your order is currently placed and is being prepared, with an estimated arrival in about 25 minutes.", f("PLACED", false, false))).toMatch(/PREPARING/);
+    expect(contradictsFacts("The restaurant is preparing your food.", f("ACCEPTED"))).toBeNull();
+    expect(contradictsFacts("A delivery partner has been assigned.", f("READY", false))).toMatch(/RIDER_ASSIGNED/);
+    expect(contradictsFacts("A delivery partner has been assigned.", f("READY", true))).toBeNull();
+    expect(contradictsFacts("Your payment has been received.", f("PLACED", false, false))).toMatch(/PAID/);
+    expect(contradictsFacts("Your food is ready for pickup.", f("ACCEPTED"))).toMatch(/READY/);
   });
 });

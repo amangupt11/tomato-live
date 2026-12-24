@@ -3,11 +3,13 @@ import { domainEvents } from "../../lib/domainEvents.js";
 import { logger } from "../../utils/logger.js";
 import type { OrderRow } from "../orders/orders.repository.js";
 import { getLocation, type RiderLocation } from "../riders/locationStore.js";
+import { getSurge } from "../dispatch/surge.js";
 import { computeEta, type Eta } from "./eta.js";
 import { activeDeliveriesOf, forgetDelivery, publish, rememberActiveDelivery, updateStatus } from "./trackingStore.js";
 
-export function etaForOrder(o: OrderRow, rider: RiderLocation | null, now = Date.now()): Eta {
+export function etaForOrder(o: OrderRow, rider: RiderLocation | null, now = Date.now(), surgeExtraMin = 0): Eta {
   return computeEta({
+    surgeExtraMin,
     status: o.status,
     pickup: { lat: o.pickup_lat, lng: o.pickup_lng },
     delivery: { lat: o.delivery_lat, lng: o.delivery_lng },
@@ -19,9 +21,9 @@ export function etaForOrder(o: OrderRow, rider: RiderLocation | null, now = Date
 
 /** Everything a customer sees about delivery progress, from real data. Used by SSE snapshot, GET order and AI support. */
 export async function liveView(o: OrderRow) {
-  const rider = o.rider_id ? await getLocation(o.rider_id) : null;
+  const [rider, surge] = await Promise.all([o.rider_id ? getLocation(o.rider_id) : Promise.resolve(null), getSurge(o.pickup_lat, o.pickup_lng)]);
   const now = Date.now();
-  const eta = etaForOrder(o, rider, now);
+  const eta = etaForOrder(o, rider, now, !o.rider_id && surge?.active ? surge.extra_minutes : 0);
   const late = o.promised_at && !["DELIVERED", "CANCELLED"].includes(o.status) ? now > o.promised_at.getTime() : false;
   const deliveredLate = o.status === "DELIVERED" && o.promised_at && o.delivered_at ? o.delivered_at > o.promised_at : false;
   return {
@@ -31,6 +33,7 @@ export async function liveView(o: OrderRow) {
     rider_location: rider && o.rider_id ? { lat: rider.lat, lng: rider.lng, at: new Date(rider.ts).toISOString(), ...(rider.heading !== undefined ? { heading: rider.heading } : {}) } : null,
     eta,
     promised_at: o.promised_at?.toISOString() ?? null,
+    surge: surge?.active ? { active: true, extra_minutes: surge.extra_minutes, waiting_orders: surge.demand, free_riders: surge.free_riders } : { active: false },
     is_late: Boolean(late || deliveredLate),
     minutes_late: o.promised_at && (late || deliveredLate)
       ? Math.round(((o.status === "DELIVERED" ? o.delivered_at!.getTime() : now) - o.promised_at.getTime()) / 60_000)

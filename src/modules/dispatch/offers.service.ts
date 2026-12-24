@@ -24,6 +24,7 @@ export async function listOffers(user: AuthUser, riderId: string) {
       expires_at: r.expires_at.toISOString(),
       expires_in_s: Math.max(0, Math.round((r.expires_at.getTime() - Date.now()) / 1000)),
       distance_km: r.distance_km,
+      batched_with: r.batched_with ?? [], // other orders from the same restaurant this rider already carries
       total: Number(r.total),
       restaurant_id: r.restaurant_id,
       pickup: { lat: r.pickup_lat, lng: r.pickup_lng },

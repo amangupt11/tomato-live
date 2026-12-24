@@ -12,6 +12,7 @@ export interface OfferRow {
   created_at: Date;
   expires_at: Date;
   responded_at: Date | null;
+  batched_with: string[] | null;
 }
 
 export const offersRepo = {
@@ -40,11 +41,14 @@ export const offersRepo = {
     return rows.map((r) => r.rider_id);
   },
 
-  async insert(db: Db, o: { orderId: string; riderId: string; distanceKm: number; attempt: number; timeoutMs: number }): Promise<OfferRow> {
+  async insert(
+    db: Db,
+    o: { orderId: string; riderId: string; distanceKm: number; attempt: number; timeoutMs: number; batchedWith?: string[] },
+  ): Promise<OfferRow> {
     const { rows } = await db.query<OfferRow>(
-      `INSERT INTO offers (order_id, rider_id, distance_km, attempt, expires_at)
-       VALUES ($1, $2, $3, $4, now() + ($5::int * interval '1 millisecond')) RETURNING *`,
-      [o.orderId, o.riderId, o.distanceKm, o.attempt, o.timeoutMs],
+      `INSERT INTO offers (order_id, rider_id, distance_km, attempt, expires_at, batched_with)
+       VALUES ($1, $2, $3, $4, now() + ($5::int * interval '1 millisecond'), $6::uuid[]) RETURNING *`,
+      [o.orderId, o.riderId, o.distanceKm, o.attempt, o.timeoutMs, o.batchedWith?.length ? o.batchedWith : null],
     );
     return rows[0]!;
   },
@@ -68,7 +72,7 @@ export const offersRepo = {
 
   async pendingForRider(db: Db, riderId: string) {
     const { rows } = await db.query(
-      `SELECT f.id AS offer_id, f.order_id, f.expires_at, f.created_at, f.distance_km,
+      `SELECT f.id AS offer_id, f.order_id, f.expires_at, f.created_at, f.distance_km, f.batched_with,
               o.total, o.pickup_lat, o.pickup_lng, o.delivery_lat, o.delivery_lng, o.restaurant_id
        FROM offers f JOIN orders o ON o.id = f.order_id
        WHERE f.rider_id = $1 AND f.status = 'PENDING' AND f.expires_at > now()
@@ -81,6 +85,7 @@ export const offersRepo = {
       expires_at: Date;
       created_at: Date;
       distance_km: number | null;
+      batched_with: string[] | null;
       total: number;
       pickup_lat: number;
       pickup_lng: number;
