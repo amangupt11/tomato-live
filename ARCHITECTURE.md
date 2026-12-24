@@ -97,11 +97,11 @@ sequenceDiagram
   Q->>W: job
   W->>RG: GEOSEARCH 10 km + ZMSCORE last-seen (drop silent > 60 s)
   W->>DB: measure surge (waiting orders vs free riders)
-  W->>DB: BEGIN; lock order; pick best rider FOR UPDATE SKIP LOCKED; INSERT offer (expires_at = now()+30s); COMMIT
+  W->>DB: BEGIN, lock order, pick best rider FOR UPDATE SKIP LOCKED, INSERT offer (expires_at = now()+30s), COMMIT
   W->>Q: add "offer-timeout" (delay 30 s)
   Rider->>API: GET /riders/:id/offers
   Rider->>API: POST /offers/:offerId/accept
-  API->>DB: BEGIN; lock order → offer → rider; conditional UPDATEs; COMMIT
+  API->>DB: BEGIN, lock order → offer → rider, conditional UPDATEs, COMMIT
   API-->>Rider: 200 assigned  (or 409 OFFER_EXPIRED / RIDER_AT_CAPACITY)
   Note over Q,W: If no accept in 30 s: timeout job → offer EXPIRED → dispatch next rider
 ```
@@ -149,13 +149,51 @@ erDiagram
   orders ||--o{ payment_events : "paid by"
   users ||--o{ idempotency_keys : sends
 
-  users { uuid id PK; text role; text email UK; text password_hash; float lat; float lng }
-  riders { uuid id PK; int capacity; int active_orders "CHECK <= capacity" }
-  orders { uuid id PK; text status; text payment_status; numeric total; uuid rider_id; timestamptz promised_at }
-  offers { uuid id PK; uuid order_id; uuid rider_id; text status; timestamptz expires_at; uuid[] batched_with }
-  order_events { bigint id PK; uuid order_id; text type; jsonb data }
-  payment_events { text event_id PK; text outcome }
-  idempotency_keys { uuid user_id PK; text key PK; text request_hash; uuid order_id }
+  users {
+    uuid id PK
+    text role
+    text email UK
+    text password_hash
+    float lat
+    float lng
+  }
+  riders {
+    uuid id PK
+    int capacity
+    int active_orders "CHECK <= capacity"
+  }
+  orders {
+    uuid id PK
+    text status
+    text payment_status
+    numeric total
+    uuid rider_id
+    timestamptz promised_at
+  }
+  offers {
+    uuid id PK
+    uuid order_id
+    uuid rider_id
+    text status
+    timestamptz expires_at
+    uuid[] batched_with
+  }
+  order_events {
+    bigint id PK
+    uuid order_id
+    text type
+    jsonb data
+  }
+  payment_events {
+    text event_id PK
+    text outcome
+  }
+  idempotency_keys {
+    uuid user_id PK
+    text key PK
+    text request_hash
+    uuid order_id
+  }
 ```
 
 Redis keys: `riders:geo` (GEO), `riders:lastseen` (ZSET), `rider:loc:<id>` (HASH), `rider:orders:<id>` (SET),
