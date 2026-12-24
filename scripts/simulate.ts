@@ -258,10 +258,18 @@ async function main() {
   }
   const ok = stats.doubleAssign === 0 && stats.capacityBreach === 0 && stats.delivered === cfg.orders;
   console.log(ok ? "\nPASS: all delivered, zero double assignment, no capacity breach" : "\nCHECK: see numbers above");
-  process.exit(ok ? 0 : 1);
+  exitAfterFlush(ok ? 0 : 1);
+}
+
+/**
+ * On Windows, terminal output is written asynchronously, so calling process.exit() right after
+ * console.log() can quit before the text is shown. Wait until stdout has flushed, then exit.
+ */
+function exitAfterFlush(code: number) {
+  process.stdout.write("", () => process.exit(code));
 }
 
 main().catch((err) => {
   console.error(err);
-  process.exit(1);
+  exitAfterFlush(1);
 });

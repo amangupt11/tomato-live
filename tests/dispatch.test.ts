@@ -42,6 +42,8 @@ describe("rider location (M3)", () => {
     const bad = await api().post(`/api/riders/${a!.id}/location`).set(auth(a!.token)).send({ lat: 200, lng: 1 });
     expect(bad.status).toBe(400);
     expect(bad.body.error.code).toBe("VALIDATION_ERROR");
+    // an impossible optional value (GPS glitch) does not lose the location; it is just ignored
+    expect((await api().post(`/api/riders/${a!.id}/location`).set(auth(a!.token)).send({ lat: 12.2, lng: 77.2, speed_kmh: 900, heading: -5 })).status).toBe(200);
     // latitude/longitude spelling accepted
     expect((await api().post(`/api/riders/${a!.id}/location`).set(auth(a!.token)).send({ latitude: 12.1, longitude: 77.1 })).status).toBe(200);
   });

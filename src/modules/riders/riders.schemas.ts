@@ -3,15 +3,18 @@ import { z } from "../../docs/zod.js";
 type Raw = Record<string, unknown>;
 const isObj = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Accepts {lat,lng} or {latitude,longitude}; optional speed/heading. */
+/** Optional GPS extras: an impossible value (GPS glitch) is ignored instead of rejecting the whole ping. */
+const plausible = (v: unknown, min: number, max: number) => (typeof v === "number" && Number.isFinite(v) && v >= min && v <= max ? v : undefined);
+
+/** Accepts {lat,lng} or {latitude,longitude}; optional speed/heading. lat/lng are required and strictly validated. */
 export const LocationBody = z.preprocess(
   (raw) =>
     isObj(raw)
       ? {
           lat: raw.lat ?? raw.latitude,
           lng: raw.lng ?? raw.lon ?? raw.longitude,
-          speed_kmh: raw.speed_kmh ?? raw.speed,
-          heading: raw.heading ?? raw.bearing,
+          speed_kmh: plausible(raw.speed_kmh ?? raw.speed, 0, 200),
+          heading: plausible(raw.heading ?? raw.bearing, 0, 360),
         }
       : raw,
   z.object({
