@@ -4,6 +4,7 @@ import { errorResponses, registry, z } from "../../docs/zod.js";
 import { authenticate, requireRole } from "../../middleware/auth.js";
 import { rateLimit } from "../../middleware/rateLimit.js";
 import { ask, lateOrders } from "./support.service.js";
+import { getGemini } from "./llm.js";
 
 export const supportRouter = Router();
 
@@ -27,6 +28,14 @@ supportRouter.get("/delays", requireRole("admin"), rateLimit("api", env.RATE_LIM
     .object({ limit: z.coerce.number().int().min(1).max(500).default(200), include_delivered: z.enum(["true", "false"]).default("false") })
     .parse(req.query);
   res.json(await lateOrders(q.limit, q.include_delivered === "true"));
+});
+
+// Admin: is Gemini working? ?probe=true sends one tiny real request to prove the key and model.
+supportRouter.get("/ai-status", requireRole("admin"), async (req: Request, res: Response) => {
+  const gemini = getGemini();
+  if (!gemini) return res.json({ configured: false, note: "GEMINI_API_KEY is not set; support uses rule-based answers" });
+  const probe = req.query.probe === "true" ? await gemini.probe() : undefined;
+  res.json({ ...gemini.status, ...(probe ? { probe } : {}) });
 });
 
 const Facts = z.object({
@@ -81,6 +90,16 @@ registry.registerPath({
     },
     ...errorResponses(400, 401, 403, 404, 429),
   },
+});
+
+registry.registerPath({
+  method: "get",
+  path: "/api/support/ai-status",
+  tags: ["AI support"],
+  summary: "Admin: which Gemini model is in use and whether it works (?probe=true sends one tiny test request)",
+  security: [{ bearerAuth: [] }],
+  request: { query: z.object({ probe: z.enum(["true", "false"]).optional() }) },
+  responses: { 200: { description: "AI status", content: { "application/json": { schema: z.record(z.string(), z.unknown()) } } }, ...errorResponses(401, 403) },
 });
 
 registry.registerPath({

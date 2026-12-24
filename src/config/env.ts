@@ -63,7 +63,9 @@ const schema = z.object({
 
   // AI support (Gemini). Without a key, answers come from the rule-based engine using the same real data.
   GEMINI_API_KEY: z.string().min(10).optional(),
-  GEMINI_MODEL: z.string().default("gemini-flash-latest"),
+  // A stable model id from Google's model list. If Google says it is not found, the app discovers a working one.
+  GEMINI_MODEL: z.string().default("gemini-3.5-flash-lite"),
+  GEMINI_API_VERSION: z.string().default("v1beta"),
   GEMINI_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
 
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),

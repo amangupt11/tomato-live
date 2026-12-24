@@ -86,6 +86,7 @@ For load tests, `POST /api/eval/actors` creates many actors with tokens (enabled
 | POST | `/api/payments/webhook` | payment provider | HMAC-signed (`X-Signature`) |
 | POST | `/api/support/ask` | customer, admin | `{"order_id"?, "question"}` — AI answer grounded in real data |
 | GET | `/api/support/delays` | admin | late orders with classified reason |
+| GET | `/api/support/ai-status` | admin | Gemini model in use; `?probe=true` sends one test request |
 | POST | `/api/eval/actors` | test hook | only when `EVAL_ENABLED=true` |
 | GET | `/health` | anyone | liveness, no DB access (safe for uptime pings) |
 | GET | `/health/ready` | anyone | checks Postgres and Redis |
@@ -189,13 +190,15 @@ curl -X POST $BASE/api/payments/webhook -H "X-Signature: t=$T,v1=$SIG" -H 'Conte
 
 `POST /api/support/ask` with `{"order_id": "...", "question": "where is my order?"}` (order_id optional for customers).
 
-- Gemini (`gemini-flash-latest`, free tier) gets **four tools with no arguments**, pre-bound to the one order the
+- Gemini (`gemini-3.5-flash-lite` by default, free tier) gets **four tools with no arguments**, pre-bound to the one order the
   caller may see: `get_order_status`, `get_order_timeline`, `get_live_location_and_eta`, `get_delay_analysis`.
   The model cannot read other orders, even if the question asks it to.
 - **Guardrails:** an answer is rejected if the model used no tool, or if it claims a status the order does not have
   (e.g. "has been delivered" while READY). Then a rule-based answer from the same data is returned (`source: "rules"`).
 - The response always includes `facts` straight from the database (status, ETA, lateness, delay reason).
 - No key, quota exhausted or timeout → rule-based answer, never an error.
+- Model names change over time: if Google answers "model not found", the app asks Google which models the key can
+  use, picks the best Flash model, and keeps using it. Check with `GET /api/support/ai-status?probe=true` (admin).
 
 **Delay classification for ops** (`GET /api/support/delays`, admin): each order is split into phases (payment,
 restaurant accept, kitchen, rider assignment, rider to restaurant, transit) with expected durations; the phase that
@@ -238,3 +241,4 @@ breaches, 0 server errors**.
 | 23 Dec | Claude | Day 1 code: config, schema, auth, state machine, idempotency, eval hook, rate limit, tests | Ran all tests locally; broke idempotency and the row lock on purpose to confirm tests catch it |
 | 23 Dec | Claude | Day 2 code: location store, BullMQ dispatch, offers, timeouts, reconciler, race tests | 44 tests incl. 100 riders × 300 orders; removed each safety check on purpose to confirm a test fails; ran the real server with 30 s timers and wiped Redis to verify recovery |
 | 24 Dec | Claude | Day 3 code: payment webhook, SSE tracking + ETA, AI support (Gemini tools + guardrails), delay classifier, simulator | 70 tests (webhook forgery/replay/races, real SSE stream, fake-model guardrail tests); simulator 200/200 delivered locally; broke the replay window and de-duplication on purpose to confirm tests fail. Gemini itself could not be called from the build sandbox: verified on the live deployment |
+| 24 Dec | Claude | Fix: live test showed the default model name was not found (404) → stable default model, automatic model discovery, admin AI status endpoint | Reproduced the 404 path with a stubbed client in tests; live check via /api/support/ai-status |
